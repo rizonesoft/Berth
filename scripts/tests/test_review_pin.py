@@ -234,6 +234,58 @@ class ThreePass(Cases):
         reconciliation = load(THREE_PASS)["schedule"]["reconciliation"]["lenses"]
         self.assertEqual(reconciliation, ["adversarial", "plan-delivery", "record"])
 
+    def test_a_conditional_entry_gives_the_round_its_surface_gated_design_by_path(self):
+        # A pin that keeps `design` in the round for --surface could not also name it in a conditional entry, so a
+        # `Surface: no` section that changed a UI file was reviewed without the lens.
+        base = ["adversarial", "integration", "quality"]
+        owned = THREE_PASS.replace('lenses = ["adversarial", "integration", "quality"]',
+                                   'lenses = ["adversarial", "integration", "quality", "design"]')
+        # The round owns it now, so the fixture's entry can no longer hand it to plan.
+        self.refuses(owned, "gives the plan pass the lens design, which belongs to round")
+        entry = 'lenses = ["design"]\npasses = ["plan", "round"]'
+        both = owned.replace(entry, 'lenses = ["design"]\npasses = ["round", "reconciliation"]')
+        schedule = load(both)["schedule"]
+        self.assertEqual(review_pin.faults(data=both.encode("utf-8")), [])
+        lenses = review_pin.lenses_for
+        self.assertEqual(lenses(schedule, "round", ["src/app/x.c"], False), base)
+        self.assertEqual(lenses(schedule, "round", ["src/app/x.c"], True), base + ["design"])
+        self.assertEqual(lenses(schedule, "round", ["src/ui/a.c"], False), base + ["design"])
+        self.assertEqual(lenses(schedule, "round", ["src/ui/a.c"], True), base + ["design"])
+        self.assertEqual(review_pin.scheduled(schedule, "round", [], False, ["src/ui/a.c"])["lenses"],
+                         base + ["design"])
+        reconciliation = ["adversarial", "plan-delivery", "record"]
+        self.assertEqual(lenses(schedule, "reconciliation", ["src/app/x.c"], True), reconciliation)
+        self.assertEqual(lenses(schedule, "reconciliation", ["src/ui/a.c"], False), reconciliation + ["design"])
+        # The plan review's counterpart is a built-in lens of its own, so the round keeps `design`.
+        planned = both + '\n[[schedule.conditional]]\nlenses = ["design-plan"]\npasses = ["plan"]\npaths = ["src/ui/"]\n'
+        self.assertEqual(lenses(load(planned)["schedule"], "plan", ["src/ui/a.c"]), ["plan", "design-plan"])
+        self.assertEqual(lenses(load(planned)["schedule"], "plan", ["src/app/x.c"]), ["plan"])
+        # Declaring `design-plan` under [schedule.lenses] is refused as a built-in; renaming it migrates cleanly.
+        redeclared = both.replace('[schedule.lenses]\n', '[schedule.lenses]\ndesign-plan = "Custom UI plan?"\n', 1)
+        self.refuses(redeclared, "'design-plan' is already a built-in")
+        migrated = (
+            both.replace('[schedule.lenses]\n', '[schedule.lenses]\nui-plan = "Custom UI plan?"\n', 1)
+            + '\n[[schedule.conditional]]\nlenses = ["ui-plan"]\npasses = ["plan"]\npaths = ["src/ui/"]\n'
+        )
+        migrated_schedule = load(migrated)["schedule"]
+        self.assertEqual(lenses(migrated_schedule, "plan", ["src/ui/a.c"]), ["plan", "ui-plan"])
+        self.assertEqual(review_pin.lens_table(migrated_schedule)["ui-plan"], "Custom UI plan?")
+        # Only the surface-gated lens: any other lens the round always has is still a repeat, and another pass's
+        # lens is still another pass's.
+        moved = 'lenses = ["design"]\npasses = ["round", "reconciliation"]'
+        self.refuses(both.replace(moved, 'lenses = ["quality"]\npasses = ["round"]'),
+                     "repeats the lens quality, which the round pass always has")
+        self.refuses(both.replace(moved, 'lenses = ["design"]\npasses = ["completion"]'),
+                     "gives the completion pass the lens design, which belongs to round")
+        import re
+        for name in ("design", "source-defect", "design-plan"):
+            question = review_pin.LENSES[name]
+            self.assertNotIn("design/SPEC.md", question, "a lens names no project's contract path")
+            self.assertIsNone(re.search(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", question),
+                              f"{name} question must not hardcode a project path: {question!r}")
+        self.assertIn("Fidelity", review_pin.LENSES["design"])
+        self.assertIn("Fidelity", review_pin.LENSES["source-defect"])
+
     def test_extra_lenses_are_declared_with_their_question(self):
         schedule = load(THREE_PASS)["schedule"]
         self.assertIn("concurrency", review_pin.lens_table(schedule))
@@ -748,6 +800,22 @@ class CommandLine(unittest.TestCase):
         completion = self.run_cli(THREE_PASS, "--lenses", "completion")
         self.assertEqual([line.split(":")[0] for line in completion.stdout.splitlines()], ["plan-delivery", "record"])
 
+    def test_no_surface_lists_design_only_for_a_file_under_a_conditional_path(self):
+        def names(done):
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return [line.split(":")[0] for line in done.stdout.splitlines()]
+        gated = THREE_PASS.replace('"integration", "quality"]', '"integration", "quality", "design"]').replace(
+            'lenses = ["design"]\npasses = ["plan", "round"]', 'lenses = ["design"]\npasses = ["round"]')
+        base = ["adversarial", "integration", "quality"]
+        self.assertEqual(names(self.run_cli(gated, "--lenses", "round")), base + ["design"])
+        self.assertEqual(names(self.run_cli(gated, "--lenses", "round", "--no-surface")), base)
+        self.assertEqual(names(self.run_cli(gated, "--lenses", "round", "--no-surface", "--paths", "a.c")), base)
+        self.assertEqual(names(self.run_cli(gated, "--lenses", "round", "--no-surface", "--paths", "src/ui/a.c")),
+                         base + ["design"])
+        refused = self.run_cli(gated, "--check", "--no-surface")
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("--no-surface goes with --lenses", refused.stderr)
+
     def test_recurrence_cap_is_checked_and_printed(self):
         for value, ok in (("3", True), ("2", True), ("45", True), ("1", False), ("46", False), ('"3"', False),
                           ("true", False)):
@@ -785,6 +853,31 @@ class CommandLine(unittest.TestCase):
         rotation = self.run_cli(ROTATION, "--caps")
         self.assertEqual(rotation.returncode, 2)
         self.assertIn("three-pass", rotation.stderr)
+
+    def test_severity_rubric_has_levels_exception_fields_and_no_dashes(self):
+        rubric = review_pin.SEVERITY_RUBRIC
+        for needle in (
+            "impact times likelihood",
+            "grades and never filters",
+            "report every finding at every lens",
+            "when unsure between two grades on a named real path, take the higher",
+            "`P1`: a severe failure",
+            "on a path real operation takes",
+            "`P2`: a severe failure on a real but uncommon path, or a moderate failure on a common path",
+            "`P3`: everything else, whatever its impact: a precondition reached only through synthetic or hand-edited "
+            "malformations of an internal state file written only by the tool itself",
+            "Hostile input from outside the project",
+            "user-edited configuration file",
+            "hollow test that passes when the guarded behaviour breaks",
+            "not truncation, disk-full, or file-lock recovery",
+            "`Path:` who or what produces the precondition in real use",
+            "`Evidence:` `ran` (with the command and observed output, preferred whenever executable)",
+            "`traced` (citing exact `file:line` and concrete call or data path",
+            "without a named real `Path:` grades `P3`",
+        ):
+            self.assertIn(needle, rubric, needle)
+        self.assertNotIn("\u2014", rubric)
+        self.assertNotIn("\u2013", rubric)
 
 
 if __name__ == "__main__":

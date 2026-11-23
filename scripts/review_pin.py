@@ -6,9 +6,10 @@ beyond the pin's conventional place beside this file's folder, so a project can 
 
     python3 scripts/review_pin.py --check [--pin <path>]            ok, or the refusal (exit 2)
     python3 scripts/review_pin.py --check --all [--pin <path>]      every independent fault, one line each (exit 2)
-    python3 scripts/review_pin.py --lenses <kind> [--paths <file> ...] [--pin <path>]
+    python3 scripts/review_pin.py --lenses <kind> [--paths <file> ...] [--no-surface] [--pin <path>]
                                                                     that pass's lenses, one `name: question` per line;
-                                                                    the conditional ones only for the files given
+                                                                    the conditional ones only for the files given, the
+                                                                    surface-gated ones left out with --no-surface
     python3 scripts/review_pin.py --caps [--pin <path>]             pass_cap and no_progress_cap
 
 The pin (`schema_version = 1`) holds `[reviewers.<name>]` (`cli`, `model`, optional `effort`), `[routes]` (one reviewer
@@ -30,7 +31,10 @@ Three-pass (`policy = "three-pass"`): `plan`, exactly one `[[schedule.rounds]]` 
 
 Under three-pass a lens belongs to one of plan, the round and completion (reconciliation may repeat lenses). A
 conditional entry may not hand one of those owned lenses to another of the three; a lens that exists only in a
-conditional entry joins exactly the passes that entry names. An Antigravity Orchestrator model (`gemini-pro-orchestrator`
+conditional entry joins exactly the passes that entry names. The round's `design` is the one lens a conditional entry
+may repeat on the round: the round has it only for a section with a surface (`--surface`), so an entry naming it gives
+it to the round of any section that changed a file under its paths, whatever the section's Surface says. The plan
+review's counterpart is the built-in `design-plan` lens. An Antigravity Orchestrator model (`gemini-pro-orchestrator`
 or `gemini-pro-orchestrator-*`) manages its own effort and rejects scheduled efforts on both three-pass and rotation;
 any other Antigravity reviewer's model name must end with every effort a three-pass schedule sets. `effort` is
 optional everywhere: with a schedule, the step alone decides, and a step
@@ -393,15 +397,24 @@ LENSES = {
                      "partial, stubbed or quietly narrowed?",
     "adversarial": "How does this fail on hostile input, races, aborts, cancellation, automation or links?",
     "integration": "Do callers and consumers still hold, with every contract (threads, ownership, errors) kept?",
-    "source-defect": "Is the upstream specification or design/SPEC.md read accurately, with deviations noted?",
+    "source-defect": "Is the upstream specification, or the design contract the candidate's Fidelity names, read "
+                     "accurately, with deviations noted?",
     "consistency": "Does it match the module rules, naming, shared components, settings and sibling code?",
     "quality": "Is the code clear, minimal and maintainable: dead code, duplication, misleading names or comments, "
                "tests that pass without exercising the behaviour?",
-    "design": "Does the rendered UI match design/SPEC.md and its tokens: roles, radii, icons, states, accessibility?",
+    "design": "Does the rendered UI match the design contract and token source the candidate's Fidelity names (the "
+              "repository's own design contract when it names none): roles, radii, icons, states, accessibility, "
+              "with no raw color, size, radius or spacing literal where a token exists?",
+    "design-plan": "Does the plan name the design contract and token source it builds against, cover every control, "
+                   "state, icon and accessibility role of the surface it touches, and give a Test checkpoint that "
+                   "runs the static token check and a real rendered check?",
     "optimization": "Where does it waste time, memory, allocations, I/O or redraws on the paths users hit, and what "
                     "measured target does it miss?",
     "record": "Does the evidence match what ran, with owned deferrals and an earned flip of every item?",
 }
+# The lenses a pass has only for a section with a surface (`lenses_for`), so the pass does not always have them and a
+# conditional entry may give them to it by path as well.
+SURFACE_GATED = {"round": ("design",)}
 STEP_KEYS = {"effort", "lenses"}
 ROTATION_KEYS = {"plan", "completion", "rounds", "rotation", "escalation", "severity_stop_after"}
 THREE_PASS_KEYS = {"policy", "plan", "completion", "rounds", "reconciliation"}
@@ -642,12 +655,16 @@ def check_conditional_overlap(n, entry, schedule, owners):
     where = f"[[schedule.conditional]] entry {n}"
     for kind in entry["passes"]:
         always = schedule["rounds"][0] if kind == "round" else schedule[kind]
-        repeated = [name for name in entry["lenses"] if name in always.get("lenses", [])]
+        # A surface-gated lens is not one the pass always has: the entry gives it by path to a section without a
+        # surface, and `lenses_for` never lists it twice for one with.
+        gated = SURFACE_GATED.get(kind, ())
+        repeated = [name for name in entry["lenses"] if name in always.get("lenses", []) and name not in gated]
         if repeated:
             raise Refused(f"{where} repeats the lens {repeated[0]}, which the {kind} pass always has")
         # The one-owner rule holds for conditional lenses too: a lens plan, the round or completion always has
         # cannot be handed to another of them by path. Reconciliation may repeat lenses, here as in its own list.
-        taken = [name for name in entry["lenses"] if kind != "reconciliation" and name in owners]
+        taken = [name for name in entry["lenses"]
+                 if kind != "reconciliation" and name in owners and owners[name] != kind]
         if taken:
             raise Refused(f"{where} gives the {kind} pass the lens {taken[0]}, which belongs to {owners[taken[0]]}; "
                           f"a lens belongs to one of plan, the round and completion")
@@ -831,9 +848,10 @@ def returned_review(entry):
 def lenses_for(schedule, kind, changed_paths=(), surface=True):
     """The lenses of one three-pass pass for a section that changed these files: the pass's own (the round's `design`
     only for a section with a surface), then each conditional entry that names the pass and has a path prefix one of
-    the changed files starts with."""
+    the changed files starts with. So a conditional entry naming `design` gives it to the round of a section without
+    a surface that changed a file under its paths, and never lists it twice for a section with one."""
     step = schedule["rounds"][0] if kind == "round" else schedule[kind]
-    names = [n for n in step.get("lenses", []) if surface or kind != "round" or n != "design"]
+    names = [n for n in step.get("lenses", []) if surface or n not in SURFACE_GATED.get(kind, ())]
     for entry in schedule.get("conditional", []):
         if kind in entry["passes"] and any(path.startswith(tuple(entry["paths"])) for path in changed_paths):
             names += [name for name in entry["lenses"] if name not in names]
@@ -906,6 +924,31 @@ def lens_block(plan, schedule=None):
 
 LENS_LINE = re.compile(r"^`?LENS ([a-z0-9][a-z0-9-]*): (clean|findings)`?$")
 
+SEVERITY_RUBRIC = (
+    "\n\n## Severity rubric (appended by scripts/review-dispatch.py)\n\n"
+    "Grade every finding by impact times likelihood. This rubric grades and never filters: report every finding "
+    "at every lens, whatever its grade, and when unsure between two grades on a named real path, take the higher.\n\n"
+    "- `P1`: a severe failure (wrong result, data loss, a check that passes what it must refuse, or a safety or "
+    "security gap) on a path real operation takes: input the project receives or writes in normal use, a supported "
+    "user action, a user-edited configuration file, or a common operating-system or disk condition (including "
+    "crashes, partial writes, full disks, and file locks or sharing violations). Hostile input from outside the "
+    "project (an external file, request, URL, or message the project accepts) is always a real path.\n"
+    "- `P2`: a severe failure on a real but uncommon path, or a moderate failure on a common path (including a crash "
+    "or unhandled error on a malformed user-edited configuration file, or a missing required test or hollow test that "
+    "passes when the guarded behaviour breaks, graded by the failure it lets ship).\n"
+    "- `P3`: everything else, whatever its impact: a precondition reached only through synthetic or hand-edited "
+    "malformations of an internal state file written only by the tool itself that neither the tool nor a crash or "
+    "OS/disk condition produces (not a user-edited configuration file, and not truncation, disk-full, or file-lock "
+    "recovery), a byte sequence no real producer writes, two unlikely conditions together, or an unexposed internal "
+    "helper invariant no caller can violate, as well as wording, style, or optional extra test coverage beyond the "
+    "section's required tests.\n\n"
+    "Every `P1` and `P2` finding must name both:\n"
+    "- `Path:` who or what produces the precondition in real use.\n"
+    "- `Evidence:` `ran` (with the command and observed output, preferred whenever executable) or `traced` (citing "
+    "exact `file:line` and concrete call or data path; may block on a named real path such as a plan review before "
+    "code exists or a static contract trace). A `traced` finding without a named real `Path:` grades `P3`.\n"
+)
+
 
 def missing_lens_verdicts(lenses, review):
     """The scheduled lenses a reply gave no `LENS <name>: clean` or `LENS <name>: findings` line for, in schedule
@@ -926,10 +969,15 @@ def main(argv=None):
     parser.add_argument("--paths", nargs="*", default=[], metavar="FILE",
                         help="With --lenses: the section's changed files, repository-relative with forward slashes, "
                              "so the conditional lenses that apply to them are listed too")
+    parser.add_argument("--no-surface", action="store_true",
+                        help="With --lenses: the section has Surface: no, so a surface-gated lens (the round's "
+                             "design) is listed only when a conditional entry gives it for the files in --paths")
     parser.add_argument("--pin", default=str(PIN), help="The pin to read (default .conclave/reviewers.toml)")
     args = parser.parse_args(argv)
     if args.all and not args.check:
         parser.error("--all goes with --check")
+    if args.no_surface and not args.lenses:
+        parser.error("--no-surface goes with --lenses")
     if args.all:
         found = faults(args.pin)
         for message in found:
@@ -946,7 +994,7 @@ def main(argv=None):
             print("ok")
         elif args.lenses:
             table = lens_table(schedule)
-            for name in lenses_for(schedule, args.lenses, args.paths):
+            for name in lenses_for(schedule, args.lenses, args.paths, not args.no_surface):
                 print(f"{name}: {table[name]}")
         else:
             print(f"pass_cap {pass_cap(schedule)}")
