@@ -105,3 +105,5 @@ A project with a branch workflow replaces the first rule with its own; the other
 Plan and build through the TODO system: [docs/todo-workflow.md](./docs/todo-workflow.md).
 
 - **One Opus design check on every surface (owner, 2026-11-19).** A `Surface: yes` section is written by Antigravity or Claude. Before its review, Opus 5.5 at medium effort checks the rendered window's design once, in a fresh session, and the writer fixes what it finds (Conclave-SDK D00 T03 §17 adds the step to the build skill). That check is part of the build, not a review pass: Astra then reviews the section through the pin's passes and every lens, `design` included.
+
+- **Design contract rule:** always read `.agents/rules/design-contract.md` (mirrored at `.claude/rules/design-contract.md`) before UI edits; enforce with `python scripts/design-lint.py` and `pwsh scripts/render-window.ps1`.
