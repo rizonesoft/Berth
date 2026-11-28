@@ -6,3 +6,5 @@ obj/
 *.user
 __pycache__/
 TestResults/
+
+.private/
