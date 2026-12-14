@@ -59,6 +59,10 @@ blocking = ["P1", "P2"]
 # seven P2 passes and then passed. Each reconciliation ends with a RECURRING: line (scripts/review_pin.py).
 recurrence_cap = 3
 
+finding_classes = true
+threat_model = true
+replan_cap = 2
+
 [schedule.plan]
 effort = "medium"
 lenses = ["plan"]
