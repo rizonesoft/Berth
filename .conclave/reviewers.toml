@@ -21,7 +21,7 @@ schema_version = 1
 # step without one leaves the choice to the Codex CLI's own configuration.
 [reviewers.astra]
 cli = "codex"
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 effort = "medium"
 
 # Claude and Antigravity write. Codex (Astra) only reviews.
@@ -74,7 +74,7 @@ lenses = ["adversarial", "integration", "source-defect", "consistency", "quality
 
 [schedule.completion]
 effort = "low"
-lenses = ["plan-delivery", "record"]
+lenses = ["plan-delivery", "record", "excellence"]
 
 [schedule.reconciliation]
 effort = "low"
